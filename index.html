@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Google AuthWeb 工具箱</title>
+    <link rel="icon" type="image/png" href="./favicon.png">
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 二维码识别 -->
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+    <!-- 二维码生成 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <!-- TOTP 算法库 (核心新增) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/otpauth/9.1.4/otpauth.umd.min.js"></script>
+
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f3f4f6;
+        }
+
+        .drag-active {
+            border-color: #3b82f6;
+            background-color: #eff6ff;
+        }
+
+        .tab-btn {
+            cursor: pointer;
+            transition: all 0.2s;
+            border-bottom: 2px solid transparent;
+            color: #6b7280;
+        }
+
+        .tab-btn.active {
+            border-bottom-color: #2563eb;
+            color: #2563eb;
+            font-weight: 600;
+            background-color: #eff6ff;
+        }
+
+        .code-font {
+            font-family: 'Courier New', Courier, monospace;
+            letter-spacing: 0.1em;
+        }
+
+        /* 进度条动画 */
+        .progress-ring {
+            transition: width 1s linear, background-color 0.5s;
+        }
+    </style>
+</head>
+
+<body class="min-h-screen flex flex-col items-center py-6 px-4">
+
+    <header class="text-center mb-6 max-w-2xl">
+        <h1 class="text-3xl font-bold text-gray-800 mb-2">Authenticator Web 工具箱</h1>
+        <p class="text-gray-600 text-xs">
+            本地化运行 | 格式转换 | 实时验证码
+            <br><span class="text-red-500">注意：刷新页面会清空所有已加载的密钥数据</span>
+        </p>
+    </header>
+
+    <main class="w-full max-w-5xl bg-white rounded-xl shadow-lg overflow-hidden flex flex-col min-h-[600px]">
+
+        <!-- 导航栏 -->
+        <div class="flex border-b border-gray-200 bg-gray-50">
+            <button class="flex-1 py-4 text-center tab-btn active" onclick="switchTab('export')">1. 图片转 JSON</button>
+            <button class="flex-1 py-4 text-center tab-btn" onclick="switchTab('import')">2. JSON 转迁移码</button>
+            <button class="flex-1 py-4 text-center tab-btn" onclick="switchTab('live')">
+                <span class="flex items-center justify-center">
+                    <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                    </svg>
+                    3. 实时验证器
+                </span>
+            </button>
+        </div>
+
+        <!-- 全局提示条 -->
+        <div id="data-status-bar" class="bg-blue-50 px-4 py-2 text-xs text-blue-700 flex justify-between hidden">
+            <span>已加载 <strong id="global-count">0</strong> 个账号数据到内存</span>
+            <button onclick="clearAllData()" class="text-red-600 hover:underline">清空数据</button>
+        </div>
+
+        <!-- Tab 1: 导出 (QR -> JSON) -->
+        <div id="section-export" class="p-6 md:p-10 tab-content">
+            <div id="drop-zone"
+                class="border-2 border-dashed border-gray-300 rounded-lg p-10 text-center cursor-pointer hover:border-blue-400 hover:bg-gray-50 transition">
+                <input type="file" id="file-input" class="hidden" multiple accept="image/*">
+                <div class="space-y-2 pointer-events-none">
+                    <svg class="h-10 w-10 mx-auto text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                    </svg>
+                    <p class="text-gray-700">点击或拖拽上传 Google Auth 迁移截图</p>
+                </div>
+            </div>
+            <div class="mt-4 text-center">
+                <button id="download-json-btn"
+                    class="bg-gray-300 text-white font-bold py-2 px-6 rounded cursor-not-allowed transition" disabled>下载
+                    Bitwarden JSON</button>
+            </div>
+            <div id="export-list" class="mt-6 text-sm text-gray-500 max-h-60 overflow-y-auto"></div>
+        </div>
+
+        <!-- Tab 2: 导入 (JSON -> QR) -->
+        <div id="section-import" class="p-6 md:p-10 tab-content hidden">
+            <textarea id="json-input" rows="4"
+                class="w-full border border-gray-300 rounded-lg p-3 text-xs font-mono mb-4 focus:ring-2 focus:ring-blue-500 outline-none"
+                placeholder="粘贴 Bitwarden JSON 内容..."></textarea>
+            <div class="flex justify-between items-center mb-6">
+                <input type="file" id="json-file-input" accept=".json"
+                    class="text-sm file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100">
+                <button onclick="processJsonInput()"
+                    class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-6 rounded shadow transition">解析并生成二维码</button>
+            </div>
+            <div id="qr-container" class="grid grid-cols-1 md:grid-cols-2 gap-6 justify-items-center"></div>
+        </div>
+
+        <!-- Tab 3: 实时验证 (Live TOTP) -->
+        <div id="section-live" class="p-6 bg-gray-100 flex-1 tab-content hidden">
+
+            <div id="live-empty-state" class="text-center py-20 text-gray-500">
+                <svg class="w-16 h-16 mx-auto mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                        d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z">
+                    </path>
+                </svg>
+                <p class="text-lg">暂无数据</p>
+                <p class="text-sm mt-2">请先在 <span class="text-blue-600 font-bold">Tab 1</span> 或 <span
+                        class="text-blue-600 font-bold">Tab 2</span> 加载数据</p>
+            </div>
+
+            <div id="live-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 hidden">
+                <!-- 动态生成的卡片 -->
+            </div>
+        </div>
+
+    </main>
+
+    <script>
+        // ================== 全局数据管理 ==================
+        // 为了安全，数据只存储在内存变量中，不存 LocalStorage
+        let GLOBAL_ACCOUNTS = [];
+        let timerInterval = null;
+
+        // 更新全局状态
+        function updateGlobalAccounts(newAccounts, append = true) {
+            if (append) {
+                // 简单的去重逻辑 (基于 secret)
+                const existingSecrets = new Set(GLOBAL_ACCOUNTS.map(a => a.secret));
+                newAccounts.forEach(acc => {
+                    if (!existingSecrets.has(acc.secret)) {
+                        GLOBAL_ACCOUNTS.push(acc);
+                    }
+                });
+            } else {
+                GLOBAL_ACCOUNTS = newAccounts;
+            }
+
+            // 更新 UI 计数
+            const count = GLOBAL_ACCOUNTS.length;
+            document.getElementById('global-count').innerText = count;
+            document.getElementById('data-status-bar').classList.remove('hidden');
+
+            // 激活下载按钮
+            const dlBtn = document.getElementById('download-json-btn');
+            if (count > 0) {
+                dlBtn.disabled = false;
+                dlBtn.classList.remove('bg-gray-300', 'cursor-not-allowed');
+                dlBtn.classList.add('bg-green-600', 'hover:bg-green-700', 'cursor-pointer');
+            }
+
+            // 如果当前在 Live Tab，立即刷新列表
+            if (!document.getElementById('section-live').classList.contains('hidden')) {
+                renderLiveTab();
+            }
+        }
+
+        function clearAllData() {
+            if (confirm("确定要清空所有已加载的数据吗？")) {
+                GLOBAL_ACCOUNTS = [];
+                location.reload(); // 简单粗暴，重置状态
+            }
+        }
+
+        // ================== 页面逻辑 ==================
+
+        function switchTab(tabName) {
+            // 隐藏所有 Tab 内容
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
+            // 取消所有按钮激活状态
+            document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+
+            // 激活选中的
+            document.getElementById(`section-${tabName}`).classList.remove('hidden');
+            // 找到对应的按钮 (根据 onclick 属性简单匹配)
+            const buttons = document.querySelectorAll('.tab-btn');
+            if (tabName === 'export') buttons[0].classList.add('active');
+            if (tabName === 'import') buttons[1].classList.add('active');
+            if (tabName === 'live') {
+                buttons[2].classList.add('active');
+                renderLiveTab(); // 进入 Live Tab 时渲染
+            }
+        }
+
+        // ================== Tab 3: 实时验证器核心逻辑 ==================
+
+        function renderLiveTab() {
+            const container = document.getElementById('live-grid');
+            const emptyState = document.getElementById('live-empty-state');
+
+            if (GLOBAL_ACCOUNTS.length === 0) {
+                container.classList.add('hidden');
+                emptyState.classList.remove('hidden');
+                if (timerInterval) clearInterval(timerInterval);
+                return;
+            }
+
+            emptyState.classList.add('hidden');
+            container.classList.remove('hidden');
+            container.innerHTML = ''; // 清空重绘
+
+            // 生成卡片 DOM
+            GLOBAL_ACCOUNTS.forEach((acc, index) => {
+                const card = document.createElement('div');
+                card.className = "bg-white p-4 rounded-lg shadow border border-gray-100 relative overflow-hidden group hover:shadow-md transition";
+
+                // 格式化标题
+                let title = acc.issuer ? `${acc.issuer} (${acc.name})` : acc.name;
+
+                card.innerHTML = `
+                    <div class="flex justify-between items-start mb-2">
+                        <h3 class="font-semibold text-gray-700 truncate pr-2" title="${title}">${title}</h3>
+                        <span class="text-xs text-gray-400 bg-gray-100 px-1 rounded">TOTP</span>
+                    </div>
+                    <div class="text-center my-3 cursor-pointer select-none" onclick="copyCode(this, 'code-${index}')">
+                        <span id="code-${index}" class="text-3xl font-bold text-blue-600 code-font tracking-widest">--- ---</span>
+                        <p class="text-xs text-gray-400 mt-1 opacity-0 group-hover:opacity-100 transition">点击复制</p>
+                    </div>
+                    <div class="absolute bottom-0 left-0 h-1 bg-green-500 progress-ring" id="progress-${index}" style="width: 100%"></div>
+                `;
+                container.appendChild(card);
+            });
+
+            // 启动定时器
+            if (timerInterval) clearInterval(timerInterval);
+            updateTokens(); // 立即执行一次
+            timerInterval = setInterval(updateTokens, 1000);
+        }
+
+        function updateTokens() {
+            const epoch = Math.floor(Date.now() / 1000);
+            const period = 30;
+            const remaining = period - (epoch % period);
+            const percentage = (remaining / period) * 100;
+
+            // 进度条颜色逻辑
+            let colorClass = 'bg-green-500';
+            if (remaining <= 10) colorClass = 'bg-yellow-500';
+            if (remaining <= 5) colorClass = 'bg-red-500';
+
+            GLOBAL_ACCOUNTS.forEach((acc, index) => {
+                try {
+                    // 1. 数据清洗与容错
+                    // 强制 digits 至少为 6，防止解析异常导致只显示 1 位
+                    let digits = parseInt(acc.digits);
+                    if (!digits || digits < 6) digits = 6;
+
+                    // 确保算法是有效值
+                    let algorithm = acc.algorithm || 'SHA1';
+
+                    // 确保密钥有效
+                    if (!acc.secret) throw new Error("Secret is empty");
+
+                    // 2. 使用 otpauth 库生成
+                    const totp = new OTPAuth.TOTP({
+                        issuer: acc.issuer || 'Unknown',
+                        label: acc.name || 'Account',
+                        algorithm: algorithm,
+                        digits: digits,
+                        period: 30,
+                        secret: OTPAuth.Secret.fromBase32(acc.secret)
+                    });
+
+                    let token = totp.generate();
+
+                    // 3. 格式化显示 (修复 1 位数的问题)
+                    // 强制补齐前导零 (例如生成的 12345 变成 012345)
+                    token = token.padStart(digits, '0');
+
+                    // 分割显示：每3位加一个空格 (123456 -> 123 456)
+                    let formattedToken = "";
+                    if (digits === 6) {
+                        formattedToken = token.slice(0, 3) + " " + token.slice(3);
+                    } else if (digits === 8) {
+                        formattedToken = token.slice(0, 4) + " " + token.slice(4);
+                    } else {
+                        formattedToken = token; // 其他位数不强行分割
+                    }
+
+                    // 更新 DOM
+                    const codeEl = document.getElementById(`code-${index}`);
+                    if (codeEl) {
+                        codeEl.innerText = formattedToken;
+                        // 稍微调整字体大小以适应不同长度
+                        codeEl.className = digits > 6
+                            ? "text-2xl font-bold text-blue-600 code-font"
+                            : "text-3xl font-bold text-blue-600 code-font tracking-widest";
+                    }
+
+                } catch (e) {
+                    console.error("Token error for", acc.name, e);
+                    const codeEl = document.getElementById(`code-${index}`);
+                    if (codeEl) {
+                        codeEl.innerText = "ERROR";
+                        codeEl.className = "text-xl font-bold text-red-500 code-font";
+                    }
+                }
+
+                // 4. 更新进度条
+                const bar = document.getElementById(`progress-${index}`);
+                if (bar) {
+                    bar.style.width = `${percentage}%`;
+                    bar.className = `absolute bottom-0 left-0 h-1 progress-ring ${colorClass}`;
+                }
+            });
+        }
+
+        function copyCode(el, codeId) {
+            const text = document.getElementById(codeId).innerText.replace(/ /g, '');
+            navigator.clipboard.writeText(text).then(() => {
+                const originalBg = el.parentElement.style.backgroundColor;
+                el.parentElement.style.backgroundColor = '#f0fdf4'; // light green
+                setTimeout(() => {
+                    el.parentElement.style.backgroundColor = originalBg;
+                }, 200);
+            });
+        }
+
+        // ================== 工具函数集 (Base32/Protobuf) ==================
+
+        // 核心 Base32/Protobuf 逻辑与 v2.0 保持一致，但结果存入 GLOBAL_ACCOUNTS
+
+        // --- 拖拽上传部分 ---
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+
+        dropZone.addEventListener('click', () => fileInput.click());
+        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag-active'); });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-active'));
+        dropZone.addEventListener('drop', (e) => { e.preventDefault(); dropZone.classList.remove('drag-active'); handleImages(e.dataTransfer.files); });
+        fileInput.addEventListener('change', (e) => handleImages(e.target.files));
+
+        async function handleImages(files) {
+            let newAccs = [];
+            for (let file of files) {
+                if (!file.type.startsWith('image/')) continue;
+                try {
+                    const imgData = await getImageData(file);
+                    const code = jsQR(imgData.data, imgData.width, imgData.height);
+                    if (code && code.data.startsWith('otpauth-migration://')) {
+                        const url = new URL(code.data);
+                        const data = atob(url.searchParams.get('data'));
+                        const bytes = new Uint8Array([...data].map(c => c.charCodeAt(0)));
+                        newAccs.push(...parseProtobuf(bytes));
+                    }
+                } catch (e) { console.error(e); }
+            }
+            if (newAccs.length > 0) {
+                updateGlobalAccounts(newAccs);
+                renderExportList(newAccs); // 只显示新添加的在列表中
+                alert(`成功解析 ${newAccs.length} 个账号`);
+            } else {
+                alert("未识别到二维码");
+            }
+        }
+
+        function renderExportList(accs) {
+            const list = document.getElementById('export-list');
+            accs.forEach(acc => {
+                const div = document.createElement('div');
+                div.className = "flex justify-between py-1 border-b border-gray-100";
+                div.innerHTML = `<span>${acc.issuer || ''} ${acc.name}</span><span class="font-mono text-xs text-gray-400">已载入</span>`;
+                list.appendChild(div);
+            });
+        }
+
+        // --- JSON 导入部分 ---
+        function processJsonInput() {
+            const raw = document.getElementById('json-input').value;
+            try {
+                const data = JSON.parse(raw);
+                const items = data.items || (Array.isArray(data) ? data : []);
+                const accs = [];
+
+                items.forEach(item => {
+                    if (item.login && item.login.totp && item.login.totp.startsWith('otpauth://')) {
+                        const url = new URL(item.login.totp);
+                        const params = url.searchParams;
+                        const secret = params.get('secret');
+                        if (!secret) return;
+
+                        let name = decodeURIComponent(url.pathname.replace(/^\/\w+\//, ''));
+                        let issuer = params.get('issuer') || '';
+
+                        if (name.includes(':')) {
+                            const p = name.split(':');
+                            if (!issuer) issuer = p[0].trim();
+                            name = p[1].trim();
+                        } else if (item.login.username) {
+                            name = item.login.username;
+                        }
+
+                        accs.push({
+                            secret: secret.replace(/ /g, '').toUpperCase(), // 保持 Base32 字符串供 otpauth 使用
+                            name: name,
+                            issuer: issuer,
+                            algorithm: params.get('algorithm') || 'SHA1',
+                            digits: parseInt(params.get('digits') || 6),
+                            type: 'TOTP'
+                        });
+                    }
+                });
+
+                if (accs.length > 0) {
+                    updateGlobalAccounts(accs);
+                    generateQRCodes(accs); // 在 Import 页面生成二维码
+                    alert(`成功加载 ${accs.length} 个账号，可前往 Live 标签页查看`);
+                } else {
+                    alert("未找到有效的 TOTP 数据");
+                }
+            } catch (e) {
+                alert("JSON 格式错误");
+            }
+        }
+
+        // --- 核心算法 ---
+        function getImageData(file) {
+            return new Promise((r) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        const c = document.createElement('canvas');
+                        c.width = img.width; c.height = img.height;
+                        c.getContext('2d').drawImage(img, 0, 0);
+                        r(c.getContext('2d').getImageData(0, 0, c.width, c.height));
+                    };
+                    img.src = e.target.result;
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function toBase32(buffer) {
+            const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+            let bits = 0, value = 0, output = '';
+            for (let i = 0; i < buffer.length; i++) {
+                value = (value << 8) | buffer[i];
+                bits += 8;
+                while (bits >= 5) {
+                    output += a[(value >>> (bits - 5)) & 31];
+                    bits -= 5;
+                }
+            }
+            if (bits > 0) output += a[(value << (5 - bits)) & 31];
+            return output;
+        }
+
+        function fromBase32(input) {
+            const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+            let bits = 0, value = 0, output = [];
+            for (let i = 0; i < input.length; i++) {
+                const idx = a.indexOf(input[i].toUpperCase());
+                if (idx === -1) continue;
+                value = (value << 5) | idx;
+                bits += 5;
+                while (bits >= 8) {
+                    output.push((value >>> (bits - 8)) & 255);
+                    bits -= 8;
+                }
+            }
+            return new Uint8Array(output);
+        }
+
+        // 解析 Protobuf (简化版)
+        function parseProtobuf(bytes) {
+            let offset = 0, accs = [];
+            while (offset < bytes.length) {
+                const tag = bytes[offset++] >> 3;
+                const wire = bytes[offset - 1] & 7;
+                if (tag === 1 && wire === 2) { // otp_parameters
+                    const len = bytes[offset++];
+                    const end = offset + len;
+                    let a = { algorithm: 'SHA1', digits: 6, type: 'TOTP', name: '', issuer: '', secret: '' };
+                    let secRaw = null;
+                    let inner = offset;
+                    while (inner < end) {
+                        const t = bytes[inner++] >> 3;
+                        const w = bytes[inner - 1] & 7;
+                        if (w === 2) {
+                            const l = bytes[inner++];
+                            const v = bytes.slice(inner, inner + l);
+                            inner += l;
+                            if (t === 1) secRaw = v;
+                            if (t === 2) a.name = new TextDecoder().decode(v);
+                            if (t === 3) a.issuer = new TextDecoder().decode(v);
+                        } else if (w === 0) {
+                            let v = 0, s = 0;
+                            while (true) { let b = bytes[inner++]; v |= (b & 0x7f) << s; if (!(b & 0x80)) break; s += 7; }
+                            if (t === 4) a.algorithm = v === 2 ? 'SHA256' : v === 3 ? 'SHA512' : 'SHA1';
+                            if (t === 5) a.digits = v;
+                        }
+                    }
+                    if (secRaw) { a.secret = toBase32(secRaw); accs.push(a); }
+                    offset = end;
+                } else if (wire === 2) offset += bytes[offset++];
+                else if (wire === 0) while (bytes[offset++] & 0x80) { }
+            }
+            return accs;
+        }
+
+        // 生成二维码 (逻辑同 v2.0)
+        function generateQRCodes(accs) {
+            const container = document.getElementById('qr-container');
+            container.innerHTML = '';
+            const batchSize = 10;
+            for (let i = 0; i < accs.length; i += batchSize) {
+                const batch = accs.slice(i, i + batchSize);
+                // 构建 Protobuf 数据
+                const pb = encodeProtobuf(batch);
+                const uri = `otpauth-migration://offline?data=${encodeURIComponent(btoa(String.fromCharCode(...pb)))}`;
+
+                const card = document.createElement('div');
+                card.className = "bg-white p-4 rounded shadow text-center";
+                const qrd = document.createElement('div');
+                new QRCode(qrd, { text: uri, width: 200, height: 200, correctLevel: QRCode.CorrectLevel.L });
+                card.innerHTML = `<h4 class="mb-2 font-bold">二维码 ${Math.floor(i / batchSize) + 1}</h4>`;
+                card.appendChild(qrd);
+                container.appendChild(card);
+            }
+            document.getElementById('section-import').querySelector('#qr-container').classList.remove('hidden');
+        }
+
+        function encodeProtobuf(accs) {
+            let buf = [];
+            const writeVarint = (v) => { while (v > 127) { buf.push((v & 0x7f) | 0x80); v >>>= 7; } buf.push(v); };
+            const writeBytes = (t, b) => { buf.push((t << 3) | 2); writeVarint(b.length); b.forEach(x => buf.push(x)); };
+            const writeStr = (t, s) => { if (s) writeBytes(t, new TextEncoder().encode(s)); };
+            const writeInt = (t, v) => { buf.push((t << 3) | 0); writeVarint(v); };
+
+            accs.forEach(a => {
+                const tmp = buf; buf = [];
+                writeBytes(1, fromBase32(a.secret));
+                writeStr(2, a.name);
+                writeStr(3, a.issuer);
+                writeStr(4, 'SHA1'); writeInt(5, 1); // Algo
+                writeInt(6, a.digits); writeInt(7, 2); // Type TOTP
+                const payload = buf; buf = tmp;
+                buf.push((1 << 3) | 2); writeVarint(payload.length); payload.forEach(x => buf.push(x));
+            });
+            return new Uint8Array(buf);
+        }
+
+        // 下载 JSON
+        document.getElementById('download-json-btn').addEventListener('click', () => {
+            if (GLOBAL_ACCOUNTS.length === 0) return;
+            const items = GLOBAL_ACCOUNTS.map(acc => ({
+                type: 1, name: acc.issuer ? `${acc.issuer}: ${acc.name}` : acc.name,
+                login: {
+                    username: acc.name,
+                    totp: `otpauth://totp/${encodeURIComponent(acc.issuer || '')}:${encodeURIComponent(acc.name)}?secret=${acc.secret}&issuer=${encodeURIComponent(acc.issuer || '')}`
+                }
+            }));
+            const blob = new Blob([JSON.stringify({ items }, null, 2)], { type: 'application/json' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'bitwarden_export.json';
+            a.click();
+        });
+
+        // JSON文件读取
+        document.getElementById('json-file-input').addEventListener('change', function (e) {
+            const r = new FileReader();
+            r.onload = (ev) => document.getElementById('json-input').value = ev.target.result;
+            r.readAsText(e.target.files[0]);
+        });
+
+    </script>
+</body>
+
+</html>
